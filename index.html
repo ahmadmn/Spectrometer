@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>AS7341 Spectrum Viewer</title>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<style>
+body{
+    font-family:Arial,Helvetica,sans-serif;
+    margin:20px;
+    background:#f2f2f2;
+}
+
+.toolbar{
+    display:flex;
+    flex-wrap:wrap;
+    gap:10px;
+    align-items:center;
+    margin-bottom:15px;
+}
+
+label{
+    font-weight:bold;
+}
+
+input,select{
+    padding:4px;
+}
+
+button{
+    padding:6px 15px;
+    cursor:pointer;
+}
+
+#status{
+    font-weight:bold;
+    color:green;
+}
+
+table{
+    border-collapse:collapse;
+    margin-top:20px;
+}
+
+th,td{
+    border:1px solid #ccc;
+    padding:6px 12px;
+    text-align:center;
+}
+
+th{
+    background:#ddd;
+}
+
+canvas{
+    background:white;
+    border:1px solid #ccc;
+}
+</style>
+
+</head>
+
+<body>
+
+<h2>AS7341 Spectrum Viewer</h2>
+
+<div class="toolbar">
+
+<button id="btnConnect">Connect</button>
+<button id="btnReconnect">Reconnect</button>
+
+<span id="status">Disconnected</span>
+
+<label>Gain</label>
+
+<select id="gain">
+<option value="0">0.5x</option>
+<option value="1">1x</option>
+<option value="2">2x</option>
+<option value="3">4x</option>
+<option value="4">8x</option>
+<option value="5">16x</option>
+<option value="6">32x</option>
+<option value="7">64x</option>
+<option value="8">128x</option>
+<option value="9">256x</option>
+<option value="10">512x</option>
+</select>
+
+<label>ATIME</label>
+<input id="atime" type="number" value="100" min="0" max="255">
+
+<label>ASTEP</label>
+<input id="astep" type="number" value="999" min="0" max="65534">
+
+<button id="btnApply">Apply</button>
+
+</div>
+
+<canvas id="chart" width="900" height="400"></canvas>
+
+<table>
+
+<thead>
+
+<tr>
+<th>Channel</th>
+<th>Value</th>
+</tr>
+
+</thead>
+
+<tbody id="tbody"></tbody>
+
+</table>
+
+<script>
+
+const labels=[
+"415","445","480","515",
+"555","590","630","680",
+"Clear","NIR"
+];
+
+const keys=[
+"F1","F2","F3","F4",
+"F5","F6","F7","F8",
+"Clear","NIR"
+];
+
+const values=new Array(10).fill(0);
+
+let port;
+let writer;
+
+const tbody=document.getElementById("tbody");
+
+const chart=new Chart(document.getElementById("chart"),{
+
+    type:"bar",
+
+    data:{
+        labels:labels,
+        datasets:[{
+            label:"AS7341",
+            data:values
+        }]
+    },
+
+    options:{
+        animation:false,
+        responsive:false,
+
+        scales:{
+            y:{
+                min:0,
+                max:10000
+            }
+        }
+
+    }
+
+});
+
+function updateTable(){
+
+    tbody.innerHTML="";
+
+    for(let i=0;i<labels.length;i++){
+
+        let tr=document.createElement("tr");
+
+        tr.innerHTML=
+            "<td>"+labels[i]+"</td>"+
+            "<td>"+values[i]+"</td>";
+
+        tbody.appendChild(tr);
+    }
+
+}
+
+async function sendConfig(){
+
+    if(!writer) return;
+
+    const obj={
+
+        type:"config",
+
+        gain:Number(document.getElementById("gain").value),
+
+        atime:Number(document.getElementById("atime").value),
+
+        astep:Number(document.getElementById("astep").value)
+
+    };
+
+    await writer.write(JSON.stringify(obj)+"\n");
+
+}
+
+async function openPort(selectedPort){
+
+    port=selectedPort;
+
+    await port.open({baudRate:115200});
+
+    document.getElementById("status").innerHTML="Connected";
+
+    //---------------------------------------
+    // Writer
+    //---------------------------------------
+
+    const encoder=new TextEncoderStream();
+
+    encoder.readable.pipeTo(port.writable);
+
+    writer=encoder.writable.getWriter();
+
+    //---------------------------------------
+    // Reader
+    //---------------------------------------
+
+    const decoder=new TextDecoderStream();
+
+    port.readable.pipeTo(decoder.writable);
+
+    const reader=decoder.readable.getReader();
+
+    let buffer="";
+
+    while(true){
+
+        const {value,done}=await reader.read();
+
+        if(done)
+            break;
+
+        buffer+=value;
+
+        let lines=buffer.split("\n");
+
+        buffer=lines.pop();
+
+        for(const line of lines){
+
+            if(line.trim()=="")
+                continue;
+
+            try{
+
+                const obj=JSON.parse(line);
+
+                //--------------------------------
+
+                if(obj.type=="data"){
+
+                    for(let i=0;i<10;i++)
+                        values[i]=obj[keys[i]];
+
+                    chart.update();
+
+                    updateTable();
+
+                }
+
+                //--------------------------------
+
+                if(obj.type=="config_ack"){
+
+                    document.getElementById("gain").value=obj.gain;
+
+                    document.getElementById("atime").value=obj.atime;
+
+                    document.getElementById("astep").value=obj.astep;
+
+                }
+
+            }
+            catch(e){
+
+                console.log(line);
+
+            }
+
+        }
+
+    }
+
+}
+
+document.getElementById("btnConnect").onclick=async()=>{
+
+    const p=await navigator.serial.requestPort();
+
+    await openPort(p);
+
+};
+
+document.getElementById("btnReconnect").onclick=async()=>{
+
+    const ports=await navigator.serial.getPorts();
+
+    if(ports.length==0){
+
+        alert("No authorized device.");
+
+        return;
+
+    }
+
+    await openPort(ports[0]);
+
+};
+
+document.getElementById("btnApply").onclick=sendConfig;
+
+updateTable();
+
+</script>
+
+</body>
+</html>
